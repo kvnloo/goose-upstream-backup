@@ -11,11 +11,23 @@ use crate::conversation::Conversation;
 use crate::permission::Permission;
 use crate::session::Session;
 use crate::tool_inspection::{
-    get_security_finding_id_from_results, InspectionAction, ToolInspectionManager,
+    get_security_finding_id_from_results, InspectionAction, InspectionResult, ToolInspectionManager,
 };
 
 pub struct GooseToolApproval<'a> {
     tool_inspection_manager: &'a ToolInspectionManager,
+}
+
+/// The first approval message any inspector gave for this request. An earlier inspector
+/// may have allowed the same request without a message.
+fn approval_prompt(inspection_results: &[InspectionResult], request_id: &str) -> Option<String> {
+    inspection_results
+        .iter()
+        .filter(|result| result.tool_request_id == request_id)
+        .find_map(|result| match &result.action {
+            InspectionAction::RequireApproval(Some(message)) => Some(message.clone()),
+            _ => None,
+        })
 }
 
 impl<'a> GooseToolApproval<'a> {
@@ -77,13 +89,7 @@ impl ToolApproval<Session> for GooseToolApproval<'_> {
                 if !needs_approval.contains(request.id.as_str()) {
                     return ApprovalDecision::Allow;
                 }
-                let prompt = inspection_results
-                    .iter()
-                    .find(|result| result.tool_request_id == request.id)
-                    .and_then(|result| match &result.action {
-                        InspectionAction::RequireApproval(Some(message)) => Some(message.clone()),
-                        _ => None,
-                    });
+                let prompt = approval_prompt(&inspection_results, &request.id);
                 if let Some(finding_id) =
                     get_security_finding_id_from_results(&request.id, &inspection_results)
                 {
@@ -118,5 +124,54 @@ impl ToolApproval<Session> for GooseToolApproval<'_> {
             .update_permission_manager(&tool_call.name, level)
             .await;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn result(request_id: &str, inspector: &str, action: InspectionAction) -> InspectionResult {
+        InspectionResult {
+            tool_request_id: request_id.to_string(),
+            action,
+            reason: String::new(),
+            confidence: 1.0,
+            inspector_name: inspector.to_string(),
+            finding_id: None,
+        }
+    }
+
+    #[test]
+    fn approval_prompt_skips_results_without_a_message() {
+        let results = vec![
+            result(
+                "other",
+                "adversary",
+                InspectionAction::RequireApproval(Some("not this request".into())),
+            ),
+            result("r1", "egress", InspectionAction::Allow),
+            result("r1", "permission", InspectionAction::RequireApproval(None)),
+            result(
+                "r1",
+                "adversary",
+                InspectionAction::RequireApproval(Some("review did not run".into())),
+            ),
+        ];
+
+        assert_eq!(
+            approval_prompt(&results, "r1").as_deref(),
+            Some("review did not run")
+        );
+    }
+
+    #[test]
+    fn approval_prompt_is_none_without_a_message() {
+        let results = vec![
+            result("r1", "egress", InspectionAction::Allow),
+            result("r1", "permission", InspectionAction::RequireApproval(None)),
+        ];
+
+        assert_eq!(approval_prompt(&results, "r1"), None);
     }
 }
