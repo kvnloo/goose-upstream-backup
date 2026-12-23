@@ -100,6 +100,7 @@ impl ProviderDef for CopilotAcpProvider {
     type Provider = AcpProvider;
     const SESSION_BOUND: bool = true;
     const RUNS_OWN_TOOL_LOOP: bool = true;
+    const SKIP_CANONICAL_FILTERING: bool = true;
 
     fn from_env(
         extensions: Vec<crate::config::ExtensionConfig>,
